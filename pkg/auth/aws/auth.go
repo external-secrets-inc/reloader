@@ -21,6 +21,10 @@ import (
 const (
 	AuthMethodStatic = "static"
 	AuthMethodIRSA   = "irsa"
+	// AuthMethodDefault uses the AWS SDK default credential chain of the reloader
+	// process itself: environment variables, shared config/SSO profiles, EKS Pod
+	// Identity, IRSA (projected token env vars) and EC2/ECS instance roles.
+	AuthMethodDefault = "default"
 )
 
 // createAWSSDKConfig creates an AWS config based on the provided authentication method.
@@ -31,11 +35,21 @@ func CreateAWSSDKConfig(ctx context.Context, k8sClient client.Client, config mod
 		return loadConfigWithSecret(ctx, k8sClient, config, logger)
 	case AuthMethodIRSA:
 		return loadConfigWithServiceAccount(ctx, k8sClient, config, logger)
+	case AuthMethodDefault:
+		return loadDefaultConfig(ctx, config, logger)
 	default:
 		err := fmt.Errorf("unsupported authentication method: %s", config.AuthMethod)
 		logger.Error(err, "Unsupported authentication method", "AuthMethod", config.AuthMethod)
 		return aws.Config{}, err
 	}
+}
+
+// loadDefaultConfig loads AWS configuration from the SDK default credential chain.
+// No Kubernetes objects are read: the credentials are the ones of the reloader pod
+// (or of the local process when running outside a cluster).
+func loadDefaultConfig(ctx context.Context, authConfig modelAWS.AWSSDKAuth, logger logr.Logger) (aws.Config, error) {
+	logger.Info("Loading AWS Config from the default credential chain", "Region", authConfig.Region)
+	return config.LoadDefaultConfig(ctx, config.WithRegion(authConfig.Region))
 }
 
 // loadConfigWithSecret loads AWS configuration using static credentials from a Kubernetes Secret.
