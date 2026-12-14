@@ -159,6 +159,39 @@ spec:
             app: my-app
 ```
 
+### Using the default AWS credential chain
+
+With `authMethod: default` the listener uses the AWS SDK default credential chain of the Reloader process itself. No Kubernetes Secret or ServiceAccount is read. This covers:
+
+- **EKS Pod Identity**: associate an IAM role with the Reloader's own ServiceAccount.
+- **IRSA** on the Reloader's own ServiceAccount (the `AWS_ROLE_ARN` / `AWS_WEB_IDENTITY_TOKEN_FILE` env vars injected by EKS).
+- **EC2 / ECS instance roles**.
+- **AWS profiles and IAM Identity Center (SSO) sessions**, e.g. `AWS_PROFILE=my-sso-profile make run` when running the controller locally.
+
+```yaml
+apiVersion: reloader.external-secrets.io/v1alpha1
+kind: Config
+metadata:
+  name: reloader-aws-default
+spec:
+  notificationSources:
+    - type: AwsSqs
+      awsSqs:
+        queueURL: https://sqs.us-east-1.amazonaws.com/123456789012/my-queue
+        auth:
+          authMethod: default
+          region: us-east-1
+  destinationsToWatch:
+    - type: ExternalSecret
+      externalSecret:
+        labelSelectors:
+          matchLabels:
+            app: my-app
+```
+
+!!! warning
+    Every `Config` that uses `authMethod: default` acts with the Reloader's own AWS identity. Grant that identity only `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the queues it should read.
+
 ## Step 4: Update IAM Permissions
 
 Ensure that the IAM role associated with your authentication method has the necessary permissions to:
