@@ -3,6 +3,7 @@ package sqs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
@@ -19,13 +20,29 @@ const (
 	AuthMethodIRSA   = "irsa"
 )
 
+// EventBridge source and detail-type of the native AWS Systems Manager
+// Parameter Store change event.
+// See https://docs.aws.amazon.com/systems-manager/latest/userguide/monitoring-systems-manager-event-examples.html
+const (
+	ssmEventSource               = "aws.ssm"
+	ssmParameterChangeDetailType = "Parameter Store Change"
+)
+
 type SecretMessage struct {
-	Detail SecretMessageDetail `json:"detail"`
+	Source     string              `json:"source"`
+	DetailType string              `json:"detail-type"`
+	Time       string              `json:"time"`
+	Detail     SecretMessageDetail `json:"detail"`
 }
 
 type SecretMessageDetail struct {
+	// CloudTrail ("AWS API Call via CloudTrail") fields.
 	EventTime         string            `json:"eventTime"`
 	RequestParameters RequestParameters `json:"requestParameters"`
+
+	// Parameter Store Change fields.
+	Name      string `json:"name"`
+	Operation string `json:"operation"`
 }
 
 type RequestParameters struct {
@@ -105,6 +122,19 @@ func parseEvent(jsonData []byte) (*events.SecretRotationEvent, error) {
 	err := json.Unmarshal(jsonData, &event)
 	if err != nil {
 		return nil, err
+	}
+
+	if event.Source == ssmEventSource && event.DetailType == ssmParameterChangeDetailType {
+		if event.Detail.Name == "" {
+			return nil, errors.New("parameter store change event has no detail.name")
+		}
+		// The parameter name is what ExternalSecrets reference in remoteRef.key
+		// when they use the ParameterStore provider.
+		return &events.SecretRotationEvent{
+			SecretIdentifier:  event.Detail.Name,
+			RotationTimestamp: event.Time,
+			TriggerSource:     schema.AWS_SQS,
+		}, nil
 	}
 
 	secretEvent := &events.SecretRotationEvent{

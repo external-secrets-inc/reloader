@@ -1,0 +1,23 @@
+apiVersion: reloader.external-secrets.io/v1alpha1
+kind: Config
+metadata:
+  name: aws-sqs-parameter-store-to-external-secrets
+spec:
+  notificationSources:
+    - type: AwsSqs
+      awsSqs:
+        ## SQS must exist and receive "Parameter Store Change" events from an
+        ## EventBridge rule (see docs/sources/aws-sqs.md).
+        queueURL: https://sqs.eu-west-1.amazonaws.com/123456789012/parameter-store-events
+        auth:
+          authMethod: irsa
+          region: eu-west-1
+          serviceAccountRef:
+            name: reloader-sqs
+            namespace: default
+  destinationsToWatch:
+    - type: ExternalSecret
+      externalSecret:
+        labelSelectors:
+          matchLabels:
+            reloader/parameter-store: "true"

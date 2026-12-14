@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	"github.com/external-secrets/reloader/api/v1alpha1"
@@ -154,14 +155,22 @@ func (h *Handler) _references(obj client.Object, secretIdentifier string) (bool,
 		if dataFrom.Extract != nil && dataFrom.Extract.Key == secretIdentifier {
 			return true, nil
 		}
-		// Handle RegExp matching if needed
-		if dataFrom.Find != nil {
+		// Handle find by path and/or name. When both are set the secret has to
+		// satisfy both, as it does in the providers.
+		if dataFrom.Find != nil && (dataFrom.Find.Path != nil || dataFrom.Find.Name != nil) {
+			// A plain prefix match is used on purpose: providers differ in how strictly
+			// they apply the path (ParameterStore: path hierarchy, SecretsManager: name
+			// prefix), and an extra reconcile is cheaper than a missed one.
+			if dataFrom.Find.Path != nil && !strings.HasPrefix(secretIdentifier, *dataFrom.Find.Path) {
+				continue
+			}
 			if dataFrom.Find.Name != nil {
 				re := regexp.MustCompile(dataFrom.Find.Name.RegExp)
-				if re.MatchString(secretIdentifier) {
-					return true, nil
+				if !re.MatchString(secretIdentifier) {
+					continue
 				}
 			}
+			return true, nil
 		}
 	}
 

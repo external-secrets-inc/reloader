@@ -216,3 +216,52 @@ func TestHandler_References_NotExternalSecret(t *testing.T) {
 		t.Error("expected false when error is returned")
 	}
 }
+
+func externalSecretWithFind(name string, path *string, nameRegExp string) *esov1.ExternalSecret {
+	find := &esov1.ExternalSecretFind{Path: path}
+	if nameRegExp != "" {
+		find.Name = &esov1.FindName{RegExp: nameRegExp}
+	}
+	return &esov1.ExternalSecret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+		Spec: esov1.ExternalSecretSpec{
+			DataFrom: []esov1.ExternalSecretDataFromRemoteRef{{Find: find}},
+		},
+	}
+}
+
+// TestHandler_References_FindPath verifies that dataFrom[].find.path is treated
+// as a prefix of the changed secret identifier. This is how ParameterStore users
+// load a whole tree of parameters (e.g. find.path: /prod/my-app).
+func TestHandler_References_FindPath(t *testing.T) {
+	path := func(s string) *string { return &s }
+	tests := []struct {
+		name       string
+		path       *string
+		nameRegExp string
+		id         string
+		want       bool
+	}{
+		{name: "parameter under path", path: path("/prod/my-app"), id: "/prod/my-app/db/password", want: true},
+		{name: "path with trailing slash", path: path("/prod/my-app/"), id: "/prod/my-app/db/password", want: true},
+		{name: "parameter outside path", path: path("/prod/my-app"), id: "/staging/my-app/db/password", want: false},
+		{name: "path and name regexp both match", path: path("/prod/my-app"), nameRegExp: "password$", id: "/prod/my-app/db/password", want: true},
+		{name: "path matches but name regexp does not", path: path("/prod/my-app"), nameRegExp: "^/prod/my-app/api", id: "/prod/my-app/db/password", want: false},
+		{name: "name regexp matches but path does not", path: path("/prod/other"), nameRegExp: "password$", id: "/prod/my-app/db/password", want: false},
+		{name: "name regexp only (existing behavior)", nameRegExp: "password$", id: "/prod/my-app/db/password", want: true},
+		{name: "tags only cannot be matched", id: "/prod/my-app/db/password", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHandlerWithDefaults()
+			es := externalSecretWithFind("es", tt.path, tt.nameRegExp)
+			got, err := h.References(es, tt.id)
+			if err != nil {
+				t.Fatalf("References: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("References(%q) = %v, want %v", tt.id, got, tt.want)
+			}
+		})
+	}
+}
