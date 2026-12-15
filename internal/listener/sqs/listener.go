@@ -3,6 +3,7 @@ package sqs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
@@ -19,13 +20,30 @@ const (
 	AuthMethodIRSA   = "irsa"
 )
 
+// EventBridge source and detail-type of the native AWS Systems Manager
+// Parameter Store change event.
+// See https://docs.aws.amazon.com/systems-manager/latest/userguide/monitoring-systems-manager-event-examples.html
+const (
+	ssmEventSource               = "aws.ssm"
+	ssmParameterChangeDetailType = "Parameter Store Change"
+)
+
 type SecretMessage struct {
-	Detail SecretMessageDetail `json:"detail"`
+	ID         string              `json:"id"`
+	Source     string              `json:"source"`
+	DetailType string              `json:"detail-type"`
+	Time       string              `json:"time"`
+	Detail     SecretMessageDetail `json:"detail"`
 }
 
 type SecretMessageDetail struct {
+	// CloudTrail ("AWS API Call via CloudTrail") fields.
 	EventTime         string            `json:"eventTime"`
 	RequestParameters RequestParameters `json:"requestParameters"`
+
+	// Parameter Store Change fields.
+	Name      string `json:"name"`
+	Operation string `json:"operation"`
 }
 
 type RequestParameters struct {
@@ -105,6 +123,34 @@ func parseEvent(jsonData []byte) (*events.SecretRotationEvent, error) {
 	err := json.Unmarshal(jsonData, &event)
 	if err != nil {
 		return nil, err
+	}
+
+	if event.Source == ssmEventSource {
+		if event.DetailType != ssmParameterChangeDetailType {
+			return nil, fmt.Errorf("unsupported %s event %q", ssmEventSource, event.DetailType)
+		}
+		if event.Detail.Name == "" {
+			return nil, errors.New("parameter store change event has no detail.name")
+		}
+		// The event time has one-second resolution. The event id is added so two changes
+		// of the same parameter inside one second still produce a new annotation value
+		// (an unchanged value would not make ESO reconcile).
+		timestamp := event.Time
+		if event.ID != "" {
+			timestamp = event.Time + "/" + event.ID
+		}
+		// The parameter name is what ExternalSecrets reference in remoteRef.key
+		// when they use the ParameterStore provider.
+		return &events.SecretRotationEvent{
+			SecretIdentifier:  event.Detail.Name,
+			RotationTimestamp: timestamp,
+			TriggerSource:     schema.AWS_SQS,
+		}, nil
+	}
+
+	// An empty identifier would match every find.name.regexp that matches "" (e.g. ".*").
+	if event.Detail.RequestParameters.SecretId == "" {
+		return nil, errors.New("event has no detail.requestParameters.secretId")
 	}
 
 	secretEvent := &events.SecretRotationEvent{

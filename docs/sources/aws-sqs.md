@@ -219,6 +219,52 @@ When a secret is updated in AWS Secrets Manager, an event is sent to the SQS que
 
 The Reloader looks for the `eventName` and `requestParameters.secretId` fields in the message payload to identify which secret has changed.
 
+## Using AWS Systems Manager Parameter Store
+
+Parameter Store emits a native EventBridge event on every parameter change, so CloudTrail is not needed. Use this rule pattern instead of the Secrets Manager one in Step 2:
+
+```json
+{
+  "source": ["aws.ssm"],
+  "detail-type": ["Parameter Store Change"],
+  "detail": {
+    "name": [{ "prefix": "/prod/" }],
+    "operation": ["Create", "Update"]
+  }
+}
+```
+
+The SQS queue policy must allow `events.amazonaws.com` to call `sqs:SendMessage`, the same as for Secrets Manager.
+
+An event looks like this:
+
+```json
+{
+  "version": "0",
+  "id": "8c6c1d6c-0e1f-2a3b-4c5d-6e7f8a9b0c1d",
+  "detail-type": "Parameter Store Change",
+  "source": "aws.ssm",
+  "account": "123456789012",
+  "time": "2026-12-14T13:44:57Z",
+  "region": "eu-west-1",
+  "resources": ["arn:aws:ssm:eu-west-1:123456789012:parameter/prod/my-app/db/password"],
+  "detail": {
+    "name": "/prod/my-app/db/password",
+    "type": "SecureString",
+    "operation": "Update"
+  }
+}
+```
+
+The Reloader uses `detail.name` as the secret identifier and `<time>/<id>` of the event as the rotation timestamp, so two changes of the same parameter inside one second still trigger two reconciles. Other `aws.ssm` events, and messages without a secret identifier, are rejected. An ExternalSecret that uses the `ParameterStore` provider is reloaded when:
+
+- `spec.data[].remoteRef.key` or `spec.dataFrom[].extract.key` equals the parameter name, or
+- the parameter name starts with `spec.dataFrom[].find.path` (and matches `find.name.regexp` when that is set too).
+
+The parameter value is never part of the event, so `SecureString` parameters work the same way and the Reloader needs no `ssm:` or `kms:` permissions.
+
+A full example is in [`examples/manifests/aws-sqs-parameter-store-to-external-secrets`](https://github.com/external-secrets/reloader/tree/main/examples/manifests/aws-sqs-parameter-store-to-external-secrets/config.yaml).
+
 ## Additional Configuration Options
 
 - **`maxNumberOfMessages`**: *(Optional)* The maximum number of messages to retrieve from the SQS queue in a single request. Adjust based on your application's throughput requirements.
