@@ -53,13 +53,13 @@ func TestParseEvent(t *testing.T) {
 		wantTimestamp string
 	}{
 		{
-			name:          "parameter store change uses detail.name and event time",
+			name:          "parameter store change uses detail.name, and event time + id as the timestamp",
 			body:          ssmParameterChangeUpdate,
 			wantID:        "/reloader-test/db/password",
-			wantTimestamp: "2026-12-14T13:44:57Z",
+			wantTimestamp: "2026-12-14T13:44:57Z/8c6c1d6c-0e1f-2a3b-4c5d-6e7f8a9b0c1d",
 		},
 		{
-			name: "parameter store create",
+			name: "parameter store event without an id falls back to the event time",
 			body: `{"source":"aws.ssm","detail-type":"Parameter Store Change","time":"2026-12-14T13:44:56Z",
 				"detail":{"name":"/reloader-test/db/password","type":"SecureString","operation":"Create"}}`,
 			wantID:        "/reloader-test/db/password",
@@ -84,11 +84,16 @@ func TestParseEvent(t *testing.T) {
 			wantTimestamp: "2024-10-23T12:26:45Z",
 		},
 		{
-			name: "other aws.ssm detail-types fall back to the cloudtrail fields",
+			name: "other aws.ssm detail-types are rejected",
 			body: `{"source":"aws.ssm","detail-type":"AWS API Call via CloudTrail",
 				"detail":{"eventTime":"2026-12-14T13:44:56Z","requestParameters":{"name":"/x"}}}`,
-			wantID:        "",
-			wantTimestamp: "2026-12-14T13:44:56Z",
+			wantErr: true,
+		},
+		{
+			// An empty identifier would match any find.name.regexp that matches "" (e.g. ".*").
+			name:    "event without a secret identifier is rejected",
+			body:    `{"source":"aws.secretsmanager","detail-type":"AWS API Call via CloudTrail","detail":{"eventTime":"2026-12-14T13:44:56Z"}}`,
+			wantErr: true,
 		},
 		{
 			name:    "invalid json",
@@ -119,5 +124,25 @@ func TestParseEvent(t *testing.T) {
 				t.Errorf("TriggerSource = %q, want %q", got.TriggerSource, schema.AWS_SQS)
 			}
 		})
+	}
+}
+
+// Two changes of the same parameter inside one second must still produce different
+// annotation values, otherwise the second one is a no-op and ESO does not re-sync.
+func TestParseEvent_SameSecondChangesGetDifferentTimestamps(t *testing.T) {
+	body := func(id string) []byte {
+		return []byte(`{"id":"` + id + `","source":"aws.ssm","detail-type":"Parameter Store Change","time":"2026-12-14T13:44:57Z",
+			"detail":{"name":"/reloader-test/db/password","type":"SecureString","operation":"Update"}}`)
+	}
+	first, err := parseEvent(body("11111111-aaaa-bbbb-cccc-000000000001"))
+	if err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	second, err := parseEvent(body("11111111-aaaa-bbbb-cccc-000000000002"))
+	if err != nil {
+		t.Fatalf("second: %v", err)
+	}
+	if first.RotationTimestamp == second.RotationTimestamp {
+		t.Fatalf("same-second events got the same RotationTimestamp %q", first.RotationTimestamp)
 	}
 }

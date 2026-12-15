@@ -256,7 +256,7 @@ An event looks like this:
 }
 ```
 
-The Reloader uses `detail.name` as the secret identifier and the event `time` as the rotation timestamp. An ExternalSecret that uses the `ParameterStore` provider is reloaded when:
+The Reloader uses `detail.name` as the secret identifier and `<time>/<id>` of the event as the rotation timestamp, so two changes of the same parameter inside one second still trigger two reconciles. Other `aws.ssm` events, and messages without a secret identifier, are rejected. An ExternalSecret that uses the `ParameterStore` provider is reloaded when:
 
 - `spec.data[].remoteRef.key` or `spec.dataFrom[].extract.key` equals the parameter name, or
 - the parameter name starts with `spec.dataFrom[].find.path` (and matches `find.name.regexp` when that is set too).

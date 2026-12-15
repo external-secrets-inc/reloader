@@ -29,6 +29,7 @@ const (
 )
 
 type SecretMessage struct {
+	ID         string              `json:"id"`
 	Source     string              `json:"source"`
 	DetailType string              `json:"detail-type"`
 	Time       string              `json:"time"`
@@ -124,17 +125,32 @@ func parseEvent(jsonData []byte) (*events.SecretRotationEvent, error) {
 		return nil, err
 	}
 
-	if event.Source == ssmEventSource && event.DetailType == ssmParameterChangeDetailType {
+	if event.Source == ssmEventSource {
+		if event.DetailType != ssmParameterChangeDetailType {
+			return nil, fmt.Errorf("unsupported %s event %q", ssmEventSource, event.DetailType)
+		}
 		if event.Detail.Name == "" {
 			return nil, errors.New("parameter store change event has no detail.name")
+		}
+		// The event time has one-second resolution. The event id is added so two changes
+		// of the same parameter inside one second still produce a new annotation value
+		// (an unchanged value would not make ESO reconcile).
+		timestamp := event.Time
+		if event.ID != "" {
+			timestamp = event.Time + "/" + event.ID
 		}
 		// The parameter name is what ExternalSecrets reference in remoteRef.key
 		// when they use the ParameterStore provider.
 		return &events.SecretRotationEvent{
 			SecretIdentifier:  event.Detail.Name,
-			RotationTimestamp: event.Time,
+			RotationTimestamp: timestamp,
 			TriggerSource:     schema.AWS_SQS,
 		}, nil
+	}
+
+	// An empty identifier would match every find.name.regexp that matches "" (e.g. ".*").
+	if event.Detail.RequestParameters.SecretId == "" {
+		return nil, errors.New("event has no detail.requestParameters.secretId")
 	}
 
 	secretEvent := &events.SecretRotationEvent{
